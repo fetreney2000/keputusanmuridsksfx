@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import connectDB from "@/lib/mongodb";
 import Attendance from "@/models/Attendance";
 import Student from "@/models/Student";
+import Class from "@/models/Class";
 import { getSession } from "@/lib/auth";
 import {
   fetchAttendanceRecords,
   fetchTodaySummary,
   fetchAttendanceStats,
   fetchExternalStudents,
+  fetchExternalClasses,
   type ExternalStudent,
 } from "@/lib/attendance/provider";
 
@@ -23,6 +25,16 @@ async function buildStudentMapping(
   externalStudents: ExternalStudent[],
   localStudents: LocalStudent[]
 ): Promise<Map<string, string>> {
+  const extClassMap = new Map<string, string>();
+  try {
+    const extClasses = await fetchExternalClasses();
+    for (const c of extClasses.data) {
+      extClassMap.set(c.id, c.name.trim().toLowerCase());
+    }
+  } catch {
+    // fallback: no class name resolution
+  }
+
   const localByNameClass = new Map<string, string>();
   for (const ls of localStudents) {
     const className = typeof ls.classId === "object" && ls.classId !== null && "name" in ls.classId
@@ -35,14 +47,42 @@ async function buildStudentMapping(
 
   const mapping = new Map<string, string>();
   for (const es of externalStudents) {
-    const key = `${es.name.trim().toLowerCase()}|${es.className.trim().toLowerCase()}`;
-    const localId = localByNameClass.get(key);
-    if (localId) {
-      mapping.set(es.id, localId);
+    const resolvedClassName = es.className?.trim()
+      ? es.className.trim().toLowerCase()
+      : extClassMap.get(es.classId) || "";
+
+    const byNameClass = `${es.name.trim().toLowerCase()}|${resolvedClassName}`;
+    if (localByNameClass.has(byNameClass)) {
+      mapping.set(es.id, localByNameClass.get(byNameClass)!);
+      continue;
+    }
+
+    for (const [key, localId] of localByNameClass) {
+      const [localName] = key.split("|");
+      if (localName === es.name.trim().toLowerCase()) {
+        mapping.set(es.id, localId);
+        break;
+      }
     }
   }
 
   return mapping;
+}
+
+async function resolveExternalClassId(localClassId: string): Promise<string | null> {
+  try {
+    const localClass = await Class.findById(localClassId).lean();
+    if (!localClass) return null;
+    const localName = localClass.name.trim().toLowerCase();
+
+    const extClasses = await fetchExternalClasses();
+    const match = extClasses.data.find(
+      (c) => c.name.trim().toLowerCase() === localName
+    );
+    return match?.id || null;
+  } catch {
+    return null;
+  }
 }
 
 export async function GET(request: Request) {
@@ -126,8 +166,12 @@ export async function GET(request: Request) {
 
     if (needsRefresh) {
       try {
+        const extClassId = effectiveClassId
+          ? await resolveExternalClassId(effectiveClassId)
+          : undefined;
+
         const externalParams: Record<string, string> = {};
-        if (effectiveClassId) externalParams.classId = effectiveClassId;
+        if (extClassId) externalParams.classId = extClassId;
         if (startDate) externalParams.from = startDate;
         if (endDate) externalParams.to = endDate;
         externalParams.limit = "1000";
@@ -218,8 +262,12 @@ export async function POST(request: Request) {
       ? session.assignedClassId
       : classId;
 
+    const extClassId = effectiveClassId
+      ? await resolveExternalClassId(effectiveClassId)
+      : undefined;
+
     const externalParams: Record<string, string> = {};
-    if (effectiveClassId) externalParams.classId = effectiveClassId;
+    if (extClassId) externalParams.classId = extClassId;
     if (startDate) externalParams.from = startDate;
     if (endDate) externalParams.to = endDate;
     externalParams.limit = "1000";
