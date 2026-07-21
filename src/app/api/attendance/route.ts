@@ -174,6 +174,7 @@ export async function GET(request: Request) {
         if (extClassId) externalParams.classId = extClassId;
         if (startDate) externalParams.from = startDate;
         if (endDate) externalParams.to = endDate;
+        externalParams.includeAbsent = "true";
         externalParams.limit = "1000";
 
         const external = await fetchAttendanceRecords(externalParams);
@@ -183,19 +184,36 @@ export async function GET(request: Request) {
             effectiveClassId ? { classId: effectiveClassId } : {}
           ).populate("classId", "name").lean() as unknown as LocalStudent[];
 
-          const extStudentIds = [...new Set(external.data.map((r) => r.studentId))];
-          let externalStudents: ExternalStudent[] = [];
-          try {
-            const extResp = await fetchExternalStudents({ limit: "1000" });
-            externalStudents = extResp.data.filter((s) => extStudentIds.includes(s.id));
-          } catch {
-            externalStudents = extStudentIds.map((id) => ({
-              id, studentName: "", sex: "L" as const, classId: "", className: null, qrCode: "",
-              isActive: true, createdAt: "", updatedAt: "",
-            }));
+          const localByName = new Map<string, string>();
+          for (const ls of localStudents) {
+            const id = typeof ls._id === "string" ? ls._id : ls._id.toString();
+            localByName.set(ls.name.trim().toLowerCase(), id);
           }
 
-          const mapping = await buildStudentMapping(externalStudents, localStudents);
+          const mapping = new Map<string, string>();
+          for (const rec of external.data) {
+            if (rec.studentName && localByName.has(rec.studentName.trim().toLowerCase())) {
+              mapping.set(rec.studentId, localByName.get(rec.studentName.trim().toLowerCase())!);
+            }
+          }
+
+          if (mapping.size === 0) {
+            const extStudentIds = [...new Set(external.data.map((r) => r.studentId))];
+            let externalStudents: ExternalStudent[] = [];
+            try {
+              const extResp = await fetchExternalStudents({ limit: "1000" });
+              externalStudents = extResp.data.filter((s) => extStudentIds.includes(s.id));
+            } catch {
+              externalStudents = extStudentIds.map((id) => ({
+                id, studentName: "", sex: "L" as const, classId: "", className: null, qrCode: "",
+                isActive: true, createdAt: "", updatedAt: "",
+              }));
+            }
+            const fallbackMapping = await buildStudentMapping(externalStudents, localStudents);
+            for (const [k, v] of fallbackMapping) {
+              mapping.set(k, v);
+            }
+          }
 
           const bulkOps = external.data
             .filter((rec) => mapping.has(rec.studentId))
@@ -207,7 +225,7 @@ export async function GET(request: Request) {
                     status: rec.status,
                     fetchedAt: new Date(),
                     externalId: rec.id,
-                    method: rec.method,
+                    method: rec.method || null,
                   },
                   $setOnInsert: {
                     studentId: mapping.get(rec.studentId),
@@ -270,6 +288,7 @@ export async function POST(request: Request) {
     if (extClassId) externalParams.classId = extClassId;
     if (startDate) externalParams.from = startDate;
     if (endDate) externalParams.to = endDate;
+    externalParams.includeAbsent = "true";
     externalParams.limit = "1000";
 
     const external = await fetchAttendanceRecords(externalParams);
@@ -279,19 +298,36 @@ export async function POST(request: Request) {
         effectiveClassId ? { classId: effectiveClassId } : {}
       ).populate("classId", "name").lean() as unknown as LocalStudent[];
 
-      const extStudentIds = [...new Set(external.data.map((r) => r.studentId))];
-      let externalStudents: ExternalStudent[] = [];
-      try {
-        const extResp = await fetchExternalStudents({ limit: "1000" });
-        externalStudents = extResp.data.filter((s) => extStudentIds.includes(s.id));
-      } catch {
-        externalStudents = extStudentIds.map((id) => ({
-          id, studentName: "", sex: "L" as const, classId: "", className: null, qrCode: "",
-          isActive: true, createdAt: "", updatedAt: "",
-        }));
+      const localByName = new Map<string, string>();
+      for (const ls of localStudents) {
+        const id = typeof ls._id === "string" ? ls._id : ls._id.toString();
+        localByName.set(ls.name.trim().toLowerCase(), id);
       }
 
-      const mapping = await buildStudentMapping(externalStudents, localStudents);
+      const mapping = new Map<string, string>();
+      for (const rec of external.data) {
+        if (rec.studentName && localByName.has(rec.studentName.trim().toLowerCase())) {
+          mapping.set(rec.studentId, localByName.get(rec.studentName.trim().toLowerCase())!);
+        }
+      }
+
+      if (mapping.size === 0) {
+        const extStudentIds = [...new Set(external.data.map((r) => r.studentId))];
+        let externalStudents: ExternalStudent[] = [];
+        try {
+          const extResp = await fetchExternalStudents({ limit: "1000" });
+          externalStudents = extResp.data.filter((s) => extStudentIds.includes(s.id));
+        } catch {
+          externalStudents = extStudentIds.map((id) => ({
+            id, studentName: "", sex: "L" as const, classId: "", className: null, qrCode: "",
+            isActive: true, createdAt: "", updatedAt: "",
+          }));
+        }
+        const fallbackMapping = await buildStudentMapping(externalStudents, localStudents);
+        for (const [k, v] of fallbackMapping) {
+          mapping.set(k, v);
+        }
+      }
 
       const bulkOps = external.data
         .filter((rec) => mapping.has(rec.studentId))
@@ -303,7 +339,7 @@ export async function POST(request: Request) {
                 status: rec.status,
                 fetchedAt: new Date(),
                 externalId: rec.id,
-                method: rec.method,
+                method: rec.method || null,
               },
               $setOnInsert: {
                 studentId: mapping.get(rec.studentId),

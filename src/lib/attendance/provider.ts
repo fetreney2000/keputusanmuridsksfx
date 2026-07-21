@@ -108,6 +108,7 @@ export async function fetchAttendanceRecords(params: {
   date?: string;
   from?: string;
   to?: string;
+  includeAbsent?: boolean;
   page?: string;
   limit?: string;
 }): Promise<{ data: ExternalAttendanceRecord[]; pagination: PaginationInfo }> {
