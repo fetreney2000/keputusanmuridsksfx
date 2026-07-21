@@ -7,9 +7,43 @@ import {
   fetchAttendanceRecords,
   fetchTodaySummary,
   fetchAttendanceStats,
+  fetchExternalStudents,
+  type ExternalStudent,
 } from "@/lib/attendance/provider";
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface LocalStudent {
+  _id: string | { toString(): string };
+  name: string;
+  classId?: { name?: string } | string | null;
+}
+
+async function buildStudentMapping(
+  externalStudents: ExternalStudent[],
+  localStudents: LocalStudent[]
+): Promise<Map<string, string>> {
+  const localByNameClass = new Map<string, string>();
+  for (const ls of localStudents) {
+    const className = typeof ls.classId === "object" && ls.classId !== null && "name" in ls.classId
+      ? ls.classId.name || ""
+      : "";
+    const key = `${ls.name.trim().toLowerCase()}|${className.trim().toLowerCase()}`;
+    const id = typeof ls._id === "string" ? ls._id : ls._id.toString();
+    localByNameClass.set(key, id);
+  }
+
+  const mapping = new Map<string, string>();
+  for (const es of externalStudents) {
+    const key = `${es.name.trim().toLowerCase()}|${es.className.trim().toLowerCase()}`;
+    const localId = localByNameClass.get(key);
+    if (localId) {
+      mapping.set(es.id, localId);
+    }
+  }
+
+  return mapping;
+}
 
 export async function GET(request: Request) {
   try {
@@ -44,18 +78,26 @@ export async function GET(request: Request) {
       : classId;
 
     if (mode === "today") {
-      const summary = await fetchTodaySummary(effectiveClassId);
-      return NextResponse.json({ today: summary });
+      try {
+        const summary = await fetchTodaySummary(effectiveClassId);
+        return NextResponse.json({ today: summary });
+      } catch {
+        return NextResponse.json({ today: null });
+      }
     }
 
     if (mode === "stats") {
-      const stats = await fetchAttendanceStats({
-        type: statsType,
-        classId: effectiveClassId,
-        from: startDate,
-        to: endDate,
-      });
-      return NextResponse.json({ stats });
+      try {
+        const stats = await fetchAttendanceStats({
+          type: statsType,
+          classId: effectiveClassId,
+          from: startDate,
+          to: endDate,
+        });
+        return NextResponse.json({ stats });
+      } catch {
+        return NextResponse.json({ stats: null });
+      }
     }
 
     const cachedFilter: Record<string, unknown> = {};
@@ -93,24 +135,49 @@ export async function GET(request: Request) {
         const external = await fetchAttendanceRecords(externalParams);
 
         if (external.data.length > 0) {
-          const bulkOps = external.data.map((rec) => ({
-            updateOne: {
-              filter: { studentId: rec.studentId, date: rec.date },
-              update: {
-                $set: {
-                  status: rec.status,
-                  fetchedAt: new Date(),
-                  externalId: rec.id,
-                  method: rec.method,
-                },
-                $setOnInsert: { studentId: rec.studentId, date: rec.date },
-              },
-              upsert: true,
-            },
-          }));
+          const localStudents = await Student.find(
+            effectiveClassId ? { classId: effectiveClassId } : {}
+          ).populate("classId", "name").lean() as unknown as LocalStudent[];
 
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          await Attendance.bulkWrite(bulkOps as any);
+          const extStudentIds = [...new Set(external.data.map((r) => r.studentId))];
+          let externalStudents: ExternalStudent[] = [];
+          try {
+            const extResp = await fetchExternalStudents({ limit: "1000" });
+            externalStudents = extResp.data.filter((s) => extStudentIds.includes(s.id));
+          } catch {
+            externalStudents = extStudentIds.map((id) => ({
+              id, name: "", sex: "L" as const, classId: "", className: "", qrCode: "",
+              isActive: true, createdAt: "", updatedAt: "",
+            }));
+          }
+
+          const mapping = await buildStudentMapping(externalStudents, localStudents);
+
+          const bulkOps = external.data
+            .filter((rec) => mapping.has(rec.studentId))
+            .map((rec) => ({
+              updateOne: {
+                filter: { studentId: mapping.get(rec.studentId), date: rec.date },
+                update: {
+                  $set: {
+                    status: rec.status,
+                    fetchedAt: new Date(),
+                    externalId: rec.id,
+                    method: rec.method,
+                  },
+                  $setOnInsert: {
+                    studentId: mapping.get(rec.studentId),
+                    date: rec.date,
+                  },
+                },
+                upsert: true,
+              },
+            }));
+
+          if (bulkOps.length > 0) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await Attendance.bulkWrite(bulkOps as any);
+          }
 
           const refreshed = await Attendance.find(cachedFilter)
             .populate("studentId", "name mykid classId")
@@ -160,24 +227,49 @@ export async function POST(request: Request) {
     const external = await fetchAttendanceRecords(externalParams);
 
     if (external.data.length > 0) {
-      const bulkOps = external.data.map((rec) => ({
-        updateOne: {
-          filter: { studentId: rec.studentId, date: rec.date },
-          update: {
-            $set: {
-              status: rec.status,
-              fetchedAt: new Date(),
-              externalId: rec.id,
-              method: rec.method,
-            },
-            $setOnInsert: { studentId: rec.studentId, date: rec.date },
-          },
-          upsert: true,
-        },
-      }));
+      const localStudents = await Student.find(
+        effectiveClassId ? { classId: effectiveClassId } : {}
+      ).populate("classId", "name").lean() as unknown as LocalStudent[];
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      await Attendance.bulkWrite(bulkOps as any);
+      const extStudentIds = [...new Set(external.data.map((r) => r.studentId))];
+      let externalStudents: ExternalStudent[] = [];
+      try {
+        const extResp = await fetchExternalStudents({ limit: "1000" });
+        externalStudents = extResp.data.filter((s) => extStudentIds.includes(s.id));
+      } catch {
+        externalStudents = extStudentIds.map((id) => ({
+          id, name: "", sex: "L" as const, classId: "", className: "", qrCode: "",
+          isActive: true, createdAt: "", updatedAt: "",
+        }));
+      }
+
+      const mapping = await buildStudentMapping(externalStudents, localStudents);
+
+      const bulkOps = external.data
+        .filter((rec) => mapping.has(rec.studentId))
+        .map((rec) => ({
+          updateOne: {
+            filter: { studentId: mapping.get(rec.studentId), date: rec.date },
+            update: {
+              $set: {
+                status: rec.status,
+                fetchedAt: new Date(),
+                externalId: rec.id,
+                method: rec.method,
+              },
+              $setOnInsert: {
+                studentId: mapping.get(rec.studentId),
+                date: rec.date,
+              },
+            },
+            upsert: true,
+          },
+        }));
+
+      if (bulkOps.length > 0) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await Attendance.bulkWrite(bulkOps as any);
+      }
     }
 
     const filter: Record<string, unknown> = {};
