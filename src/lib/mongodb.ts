@@ -1,4 +1,5 @@
 import mongoose, { Mongoose } from "mongoose";
+import "@/models";
 
 interface MongooseCache {
   conn: Mongoose | null;
