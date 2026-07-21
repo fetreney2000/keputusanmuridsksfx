@@ -4,7 +4,9 @@ const API_KEY = process.env.ATTENDANCE_API_KEY || "";
 export interface ExternalAttendanceRecord {
   id: string;
   studentId: string;
+  studentName: string | null;
   classId: string;
+  className: string | null;
   date: string;
   status: string;
   method: string;
