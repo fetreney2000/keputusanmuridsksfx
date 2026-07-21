@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="80" fill="#0c1e3a"/>
+  <text x="256" y="280" text-anchor="middle" font-size="200" font-family="Arial, sans-serif" font-weight="bold" fill="#10b981">SK</text>
+  <text x="256" y="400" text-anchor="middle" font-size="72" font-family="Arial, sans-serif" fill="#ffffff">SF(X)</text>
+</svg>
