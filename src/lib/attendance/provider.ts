@@ -1,77 +1,141 @@
-export type AttendanceStatus = "hadir" | "tidak_hadir" | "lewat" | "dikecualikan";
+const BASE_URL = process.env.ATTENDANCE_API_BASE_URL || "";
+const API_KEY = process.env.ATTENDANCE_API_KEY || "";
 
-export interface AttendanceRecord {
-  studentExternalId: string;
+export interface ExternalAttendanceRecord {
+  id: string;
+  studentId: string;
+  classId: string;
   date: string;
-  status: AttendanceStatus;
+  status: string;
+  method: string;
+  recordedBy: string;
+  recordedAt: string;
 }
 
-export interface AttendanceProvider {
-  fetchAttendance(
-    studentIds: string[],
-    startDate: string,
-    endDate: string
-  ): Promise<AttendanceRecord[]>;
+export interface ExternalStudent {
+  id: string;
+  name: string;
+  sex: "L" | "P";
+  classId: string;
+  className: string;
+  qrCode: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
-class RestAttendanceProvider implements AttendanceProvider {
-  private baseUrl: string;
-  private apiKey: string;
+export interface ExternalClass {
+  id: string;
+  name: string;
+  guruKelasId: string;
+  createdAt: string;
+  updatedAt: string;
+  studentCount: number;
+}
 
-  constructor() {
-    this.baseUrl = process.env.ATTENDANCE_API_BASE_URL || "";
-    this.apiKey = process.env.ATTENDANCE_API_KEY || "";
+export interface TodaySummary {
+  date: string;
+  totalStudents: number;
+  totalHadir: number;
+  totalTidakHadir: number;
+  attendancePercentage: number;
+  perClass: {
+    classId: string;
+    className: string;
+    total: number;
+    hadir: number;
+    tidakHadir: number;
+    percentage: number;
+  }[];
+  absentList: {
+    id: string;
+    name: string;
+    sex: string;
+  }[];
+}
+
+export interface StatsResponse {
+  range: { from: string; to: string };
+  totalStudents: number;
+  days: {
+    date: string;
+    hadir: number;
+    tidakHadir: number;
+    percentage: number;
+  }[];
+  totalRecords: number;
+}
+
+interface PaginationInfo {
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+async function apiFetch<T>(path: string, params?: Record<string, string>): Promise<T> {
+  if (!BASE_URL || !API_KEY) {
+    throw new Error("ATTENDANCE_API_BASE_URL and ATTENDANCE_API_KEY must be configured");
   }
 
-  async fetchAttendance(
-    studentIds: string[],
-    startDate: string,
-    endDate: string
-  ): Promise<AttendanceRecord[]> {
-    if (!this.baseUrl) {
-      return [];
+  const url = new URL(`${BASE_URL}${path}`);
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      if (v) url.searchParams.set(k, v);
     }
-
-    const response = await fetch(
-      `${this.baseUrl}/attendance?start=${startDate}&end=${endDate}`,
-      {
-        headers: {
-          Authorization: `Bearer ${this.apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ studentIds }),
-        method: "POST",
-      }
-    );
-
-    if (!response.ok) {
-      throw new Error(`Attendance API error: ${response.status}`);
-    }
-
-    const data = await response.json();
-    return (data.records || []).map(
-      (r: { studentId: string; date: string; status: string }) => ({
-        studentExternalId: r.studentId,
-        date: r.date,
-        status: mapAttendanceStatus(r.status),
-      })
-    );
   }
+
+  const res = await fetch(url.toString(), {
+    headers: {
+      Authorization: `Bearer ${API_KEY}`,
+      "Content-Type": "application/json",
+    },
+  });
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`Attendance API ${res.status}: ${body}`);
+  }
+
+  return res.json();
 }
 
-function mapAttendanceStatus(raw: string): AttendanceStatus {
-  const lower = raw.toLowerCase();
-  if (lower === "present" || lower === "hadir") return "hadir";
-  if (lower === "absent" || lower === "tidak_hadir") return "tidak_hadir";
-  if (lower === "late" || lower === "lewat") return "lewat";
-  return "dikecualikan";
+export async function fetchAttendanceRecords(params: {
+  classId?: string;
+  studentId?: string;
+  date?: string;
+  from?: string;
+  to?: string;
+  page?: string;
+  limit?: string;
+}): Promise<{ data: ExternalAttendanceRecord[]; pagination: PaginationInfo }> {
+  return apiFetch("/attendance", params as Record<string, string>);
 }
 
-let provider: AttendanceProvider | null = null;
+export async function fetchTodaySummary(classId?: string): Promise<TodaySummary> {
+  const params: Record<string, string> = {};
+  if (classId) params.classId = classId;
+  return apiFetch("/attendance/today", params);
+}
 
-export function getAttendanceProvider(): AttendanceProvider {
-  if (!provider) {
-    provider = new RestAttendanceProvider();
-  }
-  return provider;
+export async function fetchAttendanceStats(params: {
+  type?: string;
+  classId?: string;
+  from?: string;
+  to?: string;
+}): Promise<StatsResponse> {
+  return apiFetch("/attendance/stats", params as Record<string, string>);
+}
+
+export async function fetchExternalStudents(params?: {
+  classId?: string;
+  active?: string;
+  page?: string;
+  limit?: string;
+}): Promise<{ data: ExternalStudent[]; pagination: PaginationInfo }> {
+  return apiFetch("/students", params as Record<string, string>);
+}
+
+export async function fetchExternalClasses(): Promise<{ data: ExternalClass[] }> {
+  return apiFetch("/classes");
 }

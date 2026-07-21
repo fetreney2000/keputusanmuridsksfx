@@ -5,6 +5,8 @@ export interface IAttendance extends Document {
   studentId: mongoose.Types.ObjectId;
   date: string;
   status: "hadir" | "tidak_hadir" | "lewat" | "dikecualikan";
+  externalId?: string;
+  method?: string;
   fetchedAt: Date;
 }
 
@@ -21,6 +23,8 @@ const AttendanceSchema = new Schema<IAttendance>(
       required: true,
       enum: ["hadir", "tidak_hadir", "lewat", "dikecualikan"],
     },
+    externalId: { type: String, default: null },
+    method: { type: String, default: null },
     fetchedAt: { type: Date, default: Date.now },
   },
   { timestamps: true }
@@ -29,6 +33,7 @@ const AttendanceSchema = new Schema<IAttendance>(
 AttendanceSchema.index({ studentId: 1, date: 1 }, { unique: true });
 AttendanceSchema.index({ date: 1 });
 AttendanceSchema.index({ fetchedAt: 1 });
+AttendanceSchema.index({ externalId: 1 });
 
 const Attendance: Model<IAttendance> =
   mongoose.models.Attendance ||

@@ -2,8 +2,12 @@ import { NextResponse } from "next/server";
 import connectDB from "@/lib/mongodb";
 import Attendance from "@/models/Attendance";
 import Student from "@/models/Student";
-import { getSession, canAccessClass } from "@/lib/auth";
-import { getAttendanceProvider } from "@/lib/attendance/provider";
+import { getSession } from "@/lib/auth";
+import {
+  fetchAttendanceRecords,
+  fetchTodaySummary,
+  fetchAttendanceStats,
+} from "@/lib/attendance/provider";
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -16,69 +20,115 @@ export async function GET(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
-    const studentId = searchParams.get("studentId");
-    const startDate = searchParams.get("startDate");
-    const endDate = searchParams.get("endDate");
+    const mode = searchParams.get("mode") || "records";
+    const classId = searchParams.get("classId") || undefined;
+    const studentId = searchParams.get("studentId") || undefined;
+    const startDate = searchParams.get("startDate") || undefined;
+    const endDate = searchParams.get("endDate") || undefined;
+    const statsType = searchParams.get("type") || "monthly";
 
-    const filter: Record<string, unknown> = {};
-
-    if (studentId) {
-      const student = await Student.findById(studentId);
-      if (student && !canAccessClass(session, student.classId.toString())) {
+    if (session.role === "guru_kelas") {
+      if (classId && session.assignedClassId && classId !== session.assignedClassId) {
         return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
       }
-      filter.studentId = studentId;
-    } else if (session.role === "guru_kelas" && session.assignedClassId) {
-      const students = await Student.find({ classId: session.assignedClassId }).select("_id");
-      filter.studentId = { $in: students.map((s) => s._id) };
-    }
-
-    if (startDate && endDate) {
-      filter.date = { $gte: startDate, $lte: endDate };
-    } else if (startDate) {
-      filter.date = { $gte: startDate };
-    } else if (endDate) {
-      filter.date = { $lte: endDate };
-    }
-
-    const records = await Attendance.find(filter)
-      .populate("studentId", "name mykid classId")
-      .sort({ date: -1 });
-
-    const now = new Date();
-    const stale = records.filter(
-      (r) => now.getTime() - new Date(r.fetchedAt).getTime() > CACHE_TTL_MS
-    );
-
-    if (stale.length > 0 && studentId) {
-      const student = await Student.findById(studentId);
-      if (student) {
-        const provider = getAttendanceProvider();
-        const dates = [...new Set(stale.map((r) => r.date))].sort();
-        const freshData = await provider.fetchAttendance(
-          [student.mykid],
-          dates[0],
-          dates[dates.length - 1]
-        );
-
-        for (const record of freshData) {
-          await Attendance.findOneAndUpdate(
-            { studentId, date: record.date },
-            { status: record.status, fetchedAt: new Date() },
-            { upsert: true }
-          );
+      if (studentId) {
+        const student = await Student.findById(studentId);
+        if (student && session.assignedClassId && student.classId.toString() !== session.assignedClassId) {
+          return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
         }
-
-        const updated = await Attendance.find(filter)
-          .populate("studentId", "name mykid classId")
-          .sort({ date: -1 });
-
-        return NextResponse.json({ attendance: updated });
       }
     }
 
-    return NextResponse.json({ attendance: records });
+    const effectiveClassId = session.role === "guru_kelas" && !classId
+      ? session.assignedClassId || undefined
+      : classId;
+
+    if (mode === "today") {
+      const summary = await fetchTodaySummary(effectiveClassId);
+      return NextResponse.json({ today: summary });
+    }
+
+    if (mode === "stats") {
+      const stats = await fetchAttendanceStats({
+        type: statsType,
+        classId: effectiveClassId,
+        from: startDate,
+        to: endDate,
+      });
+      return NextResponse.json({ stats });
+    }
+
+    const cachedFilter: Record<string, unknown> = {};
+    if (studentId) {
+      cachedFilter.studentId = studentId;
+    } else if (effectiveClassId) {
+      const students = await Student.find({ classId: effectiveClassId }).select("_id");
+      cachedFilter.studentId = { $in: students.map((s) => s._id) };
+    }
+    if (startDate && endDate) {
+      cachedFilter.date = { $gte: startDate, $lte: endDate };
+    } else if (startDate) {
+      cachedFilter.date = { $gte: startDate };
+    } else if (endDate) {
+      cachedFilter.date = { $lte: endDate };
+    }
+
+    const cached = await Attendance.find(cachedFilter)
+      .populate("studentId", "name mykid classId")
+      .sort({ date: -1 })
+      .lean();
+
+    const now = Date.now();
+    const needsRefresh = cached.length === 0 ||
+      cached.some((r) => now - new Date(r.fetchedAt).getTime() > CACHE_TTL_MS);
+
+    if (needsRefresh) {
+      try {
+        const externalParams: Record<string, string> = {};
+        if (effectiveClassId) externalParams.classId = effectiveClassId;
+        if (startDate) externalParams.from = startDate;
+        if (endDate) externalParams.to = endDate;
+        externalParams.limit = "1000";
+
+        const external = await fetchAttendanceRecords(externalParams);
+
+        if (external.data.length > 0) {
+          const bulkOps = external.data.map((rec) => ({
+            updateOne: {
+              filter: { studentId: rec.studentId, date: rec.date },
+              update: {
+                $set: {
+                  status: rec.status,
+                  fetchedAt: new Date(),
+                  externalId: rec.id,
+                  method: rec.method,
+                },
+                $setOnInsert: { studentId: rec.studentId, date: rec.date },
+              },
+              upsert: true,
+            },
+          }));
+
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          await Attendance.bulkWrite(bulkOps as any);
+
+          const refreshed = await Attendance.find(cachedFilter)
+            .populate("studentId", "name mykid classId")
+            .sort({ date: -1 })
+            .lean();
+
+          return NextResponse.json({ attendance: refreshed });
+        }
+      } catch {
+        // External API unavailable, return cached data
+      }
+    }
+
+    return NextResponse.json({ attendance: cached });
   } catch (error) {
+    if (error instanceof Error && error.message === "Unauthorized") {
+      return NextResponse.json({ error: "Tidak dibenarkan" }, { status: 401 });
+    }
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Ralat pelayan dalaman" },
       { status: 500 }
@@ -95,46 +145,58 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    const { studentId, startDate, endDate } = body;
+    const { classId, studentId, startDate, endDate } = body;
 
-    if (!studentId) {
-      return NextResponse.json(
-        { error: "ID pelajar diperlukan" },
-        { status: 400 }
-      );
+    const effectiveClassId = session.role === "guru_kelas" && !classId
+      ? session.assignedClassId
+      : classId;
+
+    const externalParams: Record<string, string> = {};
+    if (effectiveClassId) externalParams.classId = effectiveClassId;
+    if (startDate) externalParams.from = startDate;
+    if (endDate) externalParams.to = endDate;
+    externalParams.limit = "1000";
+
+    const external = await fetchAttendanceRecords(externalParams);
+
+    if (external.data.length > 0) {
+      const bulkOps = external.data.map((rec) => ({
+        updateOne: {
+          filter: { studentId: rec.studentId, date: rec.date },
+          update: {
+            $set: {
+              status: rec.status,
+              fetchedAt: new Date(),
+              externalId: rec.id,
+              method: rec.method,
+            },
+            $setOnInsert: { studentId: rec.studentId, date: rec.date },
+          },
+          upsert: true,
+        },
+      }));
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await Attendance.bulkWrite(bulkOps as any);
     }
 
-    const student = await Student.findById(studentId);
-    if (!student) {
-      return NextResponse.json({ error: "Pelajar tidak dijumpai" }, { status: 404 });
+    const filter: Record<string, unknown> = {};
+    if (studentId) {
+      filter.studentId = studentId;
+    } else if (effectiveClassId) {
+      const students = await Student.find({ classId: effectiveClassId }).select("_id");
+      filter.studentId = { $in: students.map((s) => s._id) };
+    }
+    if (startDate && endDate) {
+      filter.date = { $gte: startDate, $lte: endDate };
     }
 
-    if (!canAccessClass(session, student.classId.toString())) {
-      return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
-    }
+    const records = await Attendance.find(filter)
+      .populate("studentId", "name mykid classId")
+      .sort({ date: -1 })
+      .lean();
 
-    const provider = getAttendanceProvider();
-    const today = new Date().toISOString().split("T")[0];
-    const start = startDate || today;
-    const end = endDate || today;
-
-    const freshData = await provider.fetchAttendance(
-      [student.mykid],
-      start,
-      end
-    );
-
-    const upserted = [];
-    for (const record of freshData) {
-      const doc = await Attendance.findOneAndUpdate(
-        { studentId, date: record.date },
-        { status: record.status, fetchedAt: new Date() },
-        { upsert: true, new: true }
-      );
-      upserted.push(doc);
-    }
-
-    return NextResponse.json({ attendance: upserted });
+    return NextResponse.json({ attendance: records, synced: external.data.length });
   } catch (error) {
     if (error instanceof Error && error.message === "Unauthorized") {
       return NextResponse.json({ error: "Tidak dibenarkan" }, { status: 401 });
