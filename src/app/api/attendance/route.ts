@@ -51,7 +51,7 @@ async function buildStudentMapping(
       ? es.className.trim().toLowerCase()
       : extClassMap.get(es.classId) || "";
 
-    const byNameClass = `${es.name.trim().toLowerCase()}|${resolvedClassName}`;
+    const byNameClass = `${es.studentName.trim().toLowerCase()}|${resolvedClassName}`;
     if (localByNameClass.has(byNameClass)) {
       mapping.set(es.id, localByNameClass.get(byNameClass)!);
       continue;
@@ -59,7 +59,7 @@ async function buildStudentMapping(
 
     for (const [key, localId] of localByNameClass) {
       const [localName] = key.split("|");
-      if (localName === es.name.trim().toLowerCase()) {
+      if (localName === es.studentName.trim().toLowerCase()) {
         mapping.set(es.id, localId);
         break;
       }
@@ -190,7 +190,7 @@ export async function GET(request: Request) {
             externalStudents = extResp.data.filter((s) => extStudentIds.includes(s.id));
           } catch {
             externalStudents = extStudentIds.map((id) => ({
-              id, name: "", sex: "L" as const, classId: "", className: "", qrCode: "",
+              id, studentName: "", sex: "L" as const, classId: "", className: null, qrCode: "",
               isActive: true, createdAt: "", updatedAt: "",
             }));
           }
@@ -286,7 +286,7 @@ export async function POST(request: Request) {
         externalStudents = extResp.data.filter((s) => extStudentIds.includes(s.id));
       } catch {
         externalStudents = extStudentIds.map((id) => ({
-          id, name: "", sex: "L" as const, classId: "", className: "", qrCode: "",
+          id, studentName: "", sex: "L" as const, classId: "", className: null, qrCode: "",
           isActive: true, createdAt: "", updatedAt: "",
         }));
       }

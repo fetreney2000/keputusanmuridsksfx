@@ -16,10 +16,10 @@ export interface ExternalAttendanceRecord {
 
 export interface ExternalStudent {
   id: string;
-  name: string;
+  studentName: string;
   sex: "L" | "P";
   classId: string;
-  className: string;
+  className: string | null;
   qrCode: string;
   isActive: boolean;
   createdAt: string;
